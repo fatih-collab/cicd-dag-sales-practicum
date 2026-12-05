@@ -1,0 +1,93 @@
+name: Rollback-DAG
+
+# Rollback dijalankan manual: Actions -> Rollback-DAG -> Run workflow.
+# Menukar symlink current <-> previous pada target (container) dari riwayat
+# release yang disimpan oleh workflow CI-CD-DAG.
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: dag-deployment-main
+  cancel-in-progress: false
+
+jobs:
+  rollback:
+    name: Rollback ke release sebelumnya
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Set state paths
+        run: |
+          echo "STATE_DIR=$RUNNER_TEMP/data-cluster" >> "$GITHUB_ENV"
+          echo "STATE_TAR=$RUNNER_TEMP/state/state.tar.gz" >> "$GITHUB_ENV"
+
+      - name: Checkout scripts
+        uses: actions/checkout@v4
+
+      - name: Build target image
+        run: docker build -t dag-target:ci .
+
+      - name: Restore release history
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ env.STATE_TAR }}
+          key: data-cluster-state-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: |
+            data-cluster-state-
+
+      - name: Prepare target volume
+        run: |
+          if [[ ! -f "$STATE_TAR" ]]; then
+            echo "Riwayat release tidak ditemukan. Jalankan deployment dulu." >&2
+            exit 1
+          fi
+          mkdir -p "$STATE_DIR"
+          tar -xzf "$STATE_TAR" -C "$STATE_DIR"
+          echo "SEBELUM rollback:"
+          echo "  current  -> $(readlink "$STATE_DIR/current")"
+          echo "  previous -> $(readlink "$STATE_DIR/previous" 2>/dev/null || echo '-')"
+
+      - name: Rollback (di dalam container target)
+        run: |
+          docker run --rm --user "$(id -u):$(id -g)" \
+            -v "$GITHUB_WORKSPACE:/workspace:ro" \
+            -v "$STATE_DIR:/opt/data-cluster" \
+            dag-target:ci bash scripts/rollback.sh
+
+      - name: Verify rolled back release
+        run: |
+          docker run --rm --user "$(id -u):$(id -g)" \
+            -v "$STATE_DIR:/opt/data-cluster:ro" \
+            -w /opt/data-cluster/current \
+            dag-target:ci bash -c '
+              set -e
+              ls -la /opt/data-cluster
+              test -s dags/sales_daily_dag.py
+              test -s src/sales_transform.py
+              python -m dags.sales_daily_dag
+            '
+
+      - name: Save release history
+        run: |
+          mkdir -p "$(dirname "$STATE_TAR")"
+          tar -czf "$STATE_TAR" -C "$STATE_DIR" .
+
+      - name: Persist release history
+        uses: actions/cache/save@v4
+        with:
+          path: ${{ env.STATE_TAR }}
+          key: data-cluster-state-${{ github.run_id }}-${{ github.run_attempt }}
+
+      - name: Rollback summary
+        run: |
+          {
+            echo "### Rollback selesai"
+            echo ""
+            echo "| Item | Nilai |"
+            echo "|---|---|"
+            echo "| current (sekarang) | \`$(readlink "$STATE_DIR/current")\` |"
+            echo "| previous (sekarang) | \`$(readlink "$STATE_DIR/previous")\` |"
+          } >> "$GITHUB_STEP_SUMMARY"

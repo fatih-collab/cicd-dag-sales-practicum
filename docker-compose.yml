@@ -1,0 +1,21 @@
+# Lingkungan target lokal (pengganti VM Ubuntu).
+# Volume `data-cluster` merepresentasikan /opt/data-cluster pada server target.
+#
+#   docker compose up -d --build
+#   docker compose exec -e GITHUB_SHA="$(git rev-parse HEAD)" target bash scripts/deploy.sh
+#   docker compose exec target bash scripts/rollback.sh
+#   docker compose down            # volume (riwayat release) tetap ada
+#   docker compose down -v         # hapus juga volume
+services:
+  target:
+    build: .
+    image: cicd-dag-target:local
+    container_name: dag-target
+    user: "1000:1000"
+    volumes:
+      - data-cluster:/opt/data-cluster
+      - ./:/workspace:ro
+    working_dir: /workspace
+
+volumes:
+  data-cluster:

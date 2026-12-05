@@ -1,0 +1,128 @@
+name: CI-CD-DAG
+
+on:
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: dag-deployment-main
+  cancel-in-progress: false
+
+jobs:
+  validate:
+    name: Lint and unit test
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout source
+        uses: actions/checkout@v4
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: "pip"
+          cache-dependency-path: requirements-dev.txt
+
+      - name: Install development tools
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements-dev.txt
+
+      - name: Black format check
+        run: black --check .
+
+      - name: Flake8 lint
+        run: flake8 .
+
+      - name: Unit tests
+        run: python -m unittest discover -s tests -v
+
+  deploy:
+    name: Deploy DAG ke target (Docker)
+    needs: validate
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Set state paths
+        run: |
+          echo "STATE_DIR=$RUNNER_TEMP/data-cluster" >> "$GITHUB_ENV"
+          echo "STATE_TAR=$RUNNER_TEMP/state/state.tar.gz" >> "$GITHUB_ENV"
+
+      - name: Checkout validated commit
+        uses: actions/checkout@v4
+
+      - name: Build target image
+        run: docker build -t dag-target:ci .
+
+      # Riwayat release (releases/, current, previous) disimpan antar-run
+      # sebagai arsip di GitHub Actions cache, karena runner GitHub-hosted
+      # bersifat sementara. Pada server nyata, ini adalah volume/disk target.
+      - name: Restore release history
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ env.STATE_TAR }}
+          key: data-cluster-state-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: |
+            data-cluster-state-
+
+      - name: Prepare target volume
+        run: |
+          mkdir -p "$STATE_DIR"
+          if [[ -f "$STATE_TAR" ]]; then
+            tar -xzf "$STATE_TAR" -C "$STATE_DIR"
+            echo "Riwayat release dipulihkan."
+          else
+            echo "Belum ada riwayat release (deployment pertama)."
+          fi
+
+      - name: Deploy release (di dalam container target)
+        run: |
+          docker run --rm --user "$(id -u):$(id -g)" \
+            -e GITHUB_SHA -e GITHUB_RUN_ID \
+            -v "$GITHUB_WORKSPACE:/workspace:ro" \
+            -v "$STATE_DIR:/opt/data-cluster" \
+            dag-target:ci bash scripts/deploy.sh
+
+      - name: Verify deployed files
+        run: |
+          docker run --rm --user "$(id -u):$(id -g)" \
+            -v "$STATE_DIR:/opt/data-cluster:ro" \
+            -w /opt/data-cluster/current \
+            dag-target:ci bash -c '
+              set -e
+              ls -la /opt/data-cluster
+              test -s dags/sales_daily_dag.py
+              test -s src/sales_transform.py
+              test -s data/sales.csv
+              echo "DAG dan modul pendukung tersedia pada target."
+              python -m dags.sales_daily_dag
+            '
+
+      - name: Save release history
+        run: |
+          mkdir -p "$(dirname "$STATE_TAR")"
+          tar -czf "$STATE_TAR" -C "$STATE_DIR" .
+
+      - name: Persist release history
+        uses: actions/cache/save@v4
+        with:
+          path: ${{ env.STATE_TAR }}
+          key: data-cluster-state-${{ github.run_id }}-${{ github.run_attempt }}
+
+      - name: Release summary
+        run: |
+          {
+            echo "### Deployment berhasil"
+            echo ""
+            echo "| Item | Nilai |"
+            echo "|---|---|"
+            echo "| Commit | \`$GITHUB_SHA\` |"
+            echo "| Run ID | $GITHUB_RUN_ID |"
+            echo "| current | \`$(readlink "$STATE_DIR/current")\` |"
+            echo "| previous | \`$(readlink "$STATE_DIR/previous" 2>/dev/null || echo '-')\` |"
+          } >> "$GITHUB_STEP_SUMMARY"
