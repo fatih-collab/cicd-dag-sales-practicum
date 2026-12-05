@@ -24,3 +24,5 @@ lengkap, daftar bukti (screenshot), dan cara rollback.
 Ikuti panduan lengkap pada `PANDUAN_PRAKTIKUM_CICD.md` (file MD terpisah dalam paket unduhan).
 
 > Catatan: DAG di proyek ini adalah representasi Python yang netral-platform, bukan DAG Apache Airflow. Tujuannya mempraktikkan alur CI/CD dan pemindahan file. Integrasi dengan platform orkestrasi tertentu memerlukan penyesuaian.
+
+Catatan: ringkasan penjualan dapat dikembangkan dengan fungsi rata-rata nilai transaksi.
